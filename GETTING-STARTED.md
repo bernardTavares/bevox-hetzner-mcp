@@ -346,7 +346,7 @@ The next reconcile cycle applies it. Approvals expire after 24 hours, and an exp
 } } }
 ```
 
-The full manifest schema is in [`docs/manifest-schema-cheatsheet.md`](./docs/manifest-schema-cheatsheet.md) (in Portuguese). Two traps worth knowing:
+The full manifest schema is in [`docs/manifest-schema-cheatsheet.md`](./docs/manifest-schema-cheatsheet.md). Two traps worth knowing:
 - unknown fields *inside* an item are silently dropped; only the top level is strict;
 - `secret:<ref>` in `env` is the only way to pass a secret.
 

@@ -125,7 +125,7 @@ Tests never touch real infrastructure: Hetzner, Docker, SSH and restic all run b
 
 Spec-first and AI-native. Every substantive change started as a design spec in `docs/specs/` and an implementation plan in `docs/superpowers/plans/`. Claude Code subagents then executed the plan under repo-local rules, hooks and reviewer agents (`.claude/`, `CLAUDE.md`), with the test suite as the contract.
 
-The specs, plans and the manifest cheatsheet were written in Portuguese. The code, the API, this README and the getting-started guide are in English.
+The specs and plans were written in Portuguese. The code, the API, this README, the getting-started guide and the manifest cheatsheet are in English.
 
 ## How the repos fit together
 
