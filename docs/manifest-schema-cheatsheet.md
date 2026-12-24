@@ -1,35 +1,36 @@
 # Manifest Schema Cheatsheet
 
-Referência operacional do manifesto declarativo (`apply_manifest` / `diff` /
-`promote_manifest`) do `bevox-hetzner-mcp`.
+Operator reference for the declarative manifest (`apply_manifest` / `diff` /
+`promote_manifest`) of `bevox-hetzner-mcp`.
 
-> **Fonte de verdade:** `core/src/domain/desired-state.ts`
-> (`DesiredStateSchema` + os `Manifest*Schema`). Esta página é um espelho
-> humano-legível dele — se divergir do código, **o código vence** e esta
-> página é o bug. Última verificação contra `main`: 2026-05-28.
-
----
-
-## TL;DR — as armadilhas
-
-1. **Item schemas NÃO são `.strict()`.** Qualquer campo desconhecido dentro de
-   um `servers[]` / `volumes[]` / `services[]` / etc. é **silenciosamente
-   descartado** pelo Zod. Hoje `command:`, `restart:` e `depends_on:` **são
-   suportados** (Phase 1, ver Gaps); mas um typo qualquer ainda evapora sem
-   erro. Só o **top-level** é strict (typo `servics:` → erro de validação).
-2. **`env_from` não existe mais.** Era campo morto (declarado, nunca consumido)
-   e foi **removido** do schema. Use `env: { CHAVE: "secret:<ref>" }` por chave
-   — o único canal de secret que funciona.
-3. **`server_selector` não é scheduling.** Vira label no container; o daemon é
-   single-host por design. Não é affinity nem anti-affinity.
+> **Source of truth:** `core/src/domain/desired-state.ts`
+> (`DesiredStateSchema` + the `Manifest*Schema` types). This page is a
+> human-readable mirror of it — if the two disagree, **the code wins** and this
+> page is the bug. Last checked against `main`: 2026-05-28.
 
 ---
 
-## Shape do manifesto
+## TL;DR — the traps
+
+1. **Item schemas are NOT `.strict()`.** Any unknown field inside a
+   `servers[]` / `volumes[]` / `services[]` / etc. item is **silently
+   dropped** by Zod. `command:`, `restart:` and `depends_on:` **are supported**
+   today (Phase 1, see Gaps); but any typo still vanishes without an error.
+   Only the **top level** is strict (typo `servics:` → validation error).
+2. **`env_from` no longer exists.** It was a dead field (declared, never
+   consumed) and has been **removed** from the schema. Use
+   `env: { KEY: "secret:<ref>" }` per key — the only secret channel that works.
+3. **`server_selector` is not scheduling.** It becomes a label on the
+   container; the daemon is single-host by design. It is neither affinity nor
+   anti-affinity.
+
+---
+
+## Manifest shape
 
 ```yaml
-# Top-level é STRICT — chave desconhecida aqui = erro de precondição.
-# Todas as coleções são opcionais.
+# The top level is STRICT — an unknown key here = precondition error.
+# Every collection is optional.
 servers:   [ ... ]   # ManifestServerSchema[]
 networks:  [ ... ]   # ManifestNetworkSchema[]
 volumes:   [ ... ]   # ManifestVolumeSchema[]
@@ -38,9 +39,9 @@ dns:       [ ... ]   # ManifestDnsRecordSchema[]
 backups:   [ ... ]   # ManifestBackupSchema[]
 ```
 
-Identidade por coleção (duplicata = erro de precondição, nada é aplicado):
+Identity per collection (a duplicate = precondition error, nothing is applied):
 
-| Coleção    | Chave de identidade            |
+| Collection | Identity key                   |
 |------------|--------------------------------|
 | `servers`  | `name`                         |
 | `networks` | `name`                         |
@@ -53,82 +54,82 @@ Identidade por coleção (duplicata = erro de precondição, nada é aplicado):
 
 ## `servers[]`
 
-| Campo        | Tipo                    | Obrigatório | Notas                                                                 |
-|--------------|-------------------------|:-----------:|-----------------------------------------------------------------------|
-| `name`       | `string` (min 1)        | ✅          | Identidade.                                                           |
-| `type`       | `string` (min 1)        | ✅          | Ex.: `cx22`, `cx32`. Sem enum — string passa pro Hetzner, falha lá.   |
-| `location`   | `string` (min 1)        | ✅          | Ex.: `nbg1`, `fsn1`, `hel1`.                                          |
-| `network`    | `string` (min 1)        | ✅          | Nome da rede declarada em `networks[]`.                              |
-| `image`      | `string`                | —           | **Opcional** no manifesto (diverge de `ServerSchema`). Default no provision. |
-| `ssh_keys`   | `string[]`              | —           | Nomes de SSH keys cadastradas na Hetzner; injetadas na criação do server. |
-| `labels`     | `record<string,string>` | —           |                                                                       |
-| `user_data`  | `string`                | —           | Cloud-init passthrough → `user_data` do `POST /servers`. Útil pra subir o server com Docker pré-instalado (ex.: `#cloud-config` com `packages: [docker.io]` + `runcmd: [systemctl enable --now docker]`). Omitido ⇒ não enviado. |
+| Field        | Type                    | Required | Notes                                                                 |
+|--------------|-------------------------|:--------:|-----------------------------------------------------------------------|
+| `name`       | `string` (min 1)        | ✅       | Identity.                                                             |
+| `type`       | `string` (min 1)        | ✅       | E.g. `cx22`, `cx32`. No enum — the string is passed to Hetzner and fails there. |
+| `location`   | `string` (min 1)        | ✅       | E.g. `nbg1`, `fsn1`, `hel1`.                                          |
+| `network`    | `string` (min 1)        | ✅       | Name of a network declared in `networks[]`.                           |
+| `image`      | `string`                | —        | **Optional** in the manifest (diverges from `ServerSchema`). Defaulted at provision time. |
+| `ssh_keys`   | `string[]`              | —        | Names of SSH keys registered at Hetzner; injected when the server is created. |
+| `labels`     | `record<string,string>` | —        |                                                                       |
+| `user_data`  | `string`                | —        | Cloud-init passthrough → `user_data` of `POST /servers`. Handy for bringing the server up with Docker pre-installed (e.g. `#cloud-config` with `packages: [docker.io]` + `runcmd: [systemctl enable --now docker]`). Omitted ⇒ not sent. |
 
 ---
 
 ## `networks[]`
 
-| Campo      | Tipo             | Obrigatório | Notas                          |
-|------------|------------------|:-----------:|--------------------------------|
-| `name`     | `string` (min 1) | ✅          |                                |
-| `ip_range` | `string` (min 1) | ✅          | Ex.: `10.0.0.0/16`.            |
-| `subnets`  | `string[]`       | —           |                                |
+| Field      | Type             | Required | Notes                          |
+|------------|------------------|:--------:|--------------------------------|
+| `name`     | `string` (min 1) | ✅       |                                |
+| `ip_range` | `string` (min 1) | ✅       | E.g. `10.0.0.0/16`.            |
+| `subnets`  | `string[]`       | —        |                                |
 
 ---
 
 ## `volumes[]`
 
-| Campo        | Tipo             | Obrigatório | Notas                                                       |
-|--------------|------------------|:-----------:|-------------------------------------------------------------|
-| `name`       | `string` (min 1) | ✅          |                                                             |
-| `size`       | `string` (min 1) | ✅          | **Ver formato exato abaixo.**                               |
-| `fs`         | `string` (min 1) | ✅          | Vira `format` no body do Hetzner. Sem enum — ver abaixo.    |
-| `server`     | `string`         | —           | Servidor ao qual anexar.                                    |
-| `mount_path` | `string`         | —           | **Advisory/doc-only — NÃO é enviado.** Com `automount: true` (sempre) o Hetzner formata o volume novo 1x e o monta em `/mnt/HC_Volume_<id>` (re-attach nunca reformata — data-safe). O path efetivo é sempre `/mnt/HC_Volume_<id>`. |
+| Field        | Type             | Required | Notes                                                       |
+|--------------|------------------|:--------:|-------------------------------------------------------------|
+| `name`       | `string` (min 1) | ✅       |                                                             |
+| `size`       | `string` (min 1) | ✅       | **See the exact format below.**                             |
+| `fs`         | `string` (min 1) | ✅       | Becomes `format` in the Hetzner request body. No enum — see below. |
+| `server`     | `string`         | —        | Server to attach the volume to.                             |
+| `mount_path` | `string`         | —        | **Advisory/doc-only — NOT sent.** With `automount: true` (always) Hetzner formats a new volume once and mounts it at `/mnt/HC_Volume_<id>` (re-attach never reformats — data-safe). The effective path is always `/mnt/HC_Volume_<id>`. |
 
-### `volumes[].size` — formato exato
+### `volumes[].size` — exact format
 
-Parseado por `parseVolumeSize` (`hetzner-cloud.ts:356`). O número é interpretado
-em **GB**.
+Parsed by `parseVolumeSize` (`hetzner-cloud.ts:356`). The number is read as
+**GB**.
 
-| Valor          | Aceito? | Resultado |
-|----------------|:-------:|-----------|
-| `"40G"`        | ✅      | 40 GB     |
-| `"40g"`        | ✅      | 40 GB (case-insensitive) |
-| `"40"`         | ✅      | 40 GB (bare integer)     |
-| `" 40 G "`     | ✅      | 40 GB (espaços tolerados)|
-| `"40GB"`       | ❌      | precondition error       |
-| `"40 GiB"`     | ❌      | precondition error       |
-| `"40000 MB"`   | ❌      | precondition error       |
+| Value          | Accepted? | Result |
+|----------------|:---------:|--------|
+| `"40G"`        | ✅        | 40 GB     |
+| `"40g"`        | ✅        | 40 GB (case-insensitive) |
+| `"40"`         | ✅        | 40 GB (bare integer)     |
+| `" 40 G "`     | ✅        | 40 GB (spaces tolerated) |
+| `"40GB"`       | ❌        | precondition error       |
+| `"40 GiB"`     | ❌        | precondition error       |
+| `"40000 MB"`   | ❌        | precondition error       |
 
-**Regra segura:** use `"40G"`.
+**Safe rule:** use `"40G"`.
 
 ### `volumes[].fs`
 
-`z.string().min(1)` — **sem enum, sem validação**. A string vai direto como
-`format` pro Hetzner Cloud volume create. O Hetzner aceita `ext4` ou `xfs`;
-qualquer outro valor passa pelo Zod e **falha na API do Hetzner**, não no
-parser. Convenção: `ext4`.
+`z.string().min(1)` — **no enum, no validation**. The string goes straight to
+Hetzner Cloud volume create as `format`. Hetzner accepts `ext4` or `xfs`; any
+other value passes Zod and **fails at the Hetzner API**, not in the parser.
+Convention: `ext4`.
 
 ---
 
 ## `services[]`
 
-| Campo             | Tipo                    | Obrigatório | Notas                                                          |
-|-------------------|-------------------------|:-----------:|----------------------------------------------------------------|
-| `name`            | `string` (min 1)        | ✅          | Identidade.                                                    |
-| `image`           | `string` (min 1)        | ✅          | Ex.: `postgres:16-alpine`.                                     |
-| `replicas`        | `number` (int > 0)      | ✅          | Containers por service.                                        |
-| `command`         | `string[]`              | —           | argv → Engine `Cmd`. Ex.: `["redis-server", "--appendonly", "yes"]`. Omitido ⇒ usa o `CMD` da imagem. |
-| `restart`         | `no\|on-failure\|always\|unless-stopped` | — | → `HostConfig.RestartPolicy`. Omitido ⇒ não seta (default do Engine). |
-| `depends_on`      | `string[]` \| `{ name, wait_healthy_timeout }[]` | — | Ordena os services entre si (dep antes do dependente). Ciclo / ref inexistente → `precondition`. Antes de criar o dependente, `apply()` espera o `State.Health.Status` das deps ficar `healthy` (`wait_healthy_timeout` default 120s). Sem HEALTHCHECK na dep → degraded-skip (`service.wait_skipped`); timeout → abort fail-safe (`service.dep_health_timeout`, nada criado/deletado, reconverge). |
-| `healthcheck`     | `{ test: string[], interval?, timeout?, retries?, start_period? }` | — | Compose-style → `ContainerCreate.Healthcheck` (durações `"<N>s"`/`"<N>m"` → ns). Sobrescreve o HEALTHCHECK da imagem. Útil p/ imagens upstream sem HEALTHCHECK (ex.: `postgres:16-alpine`) que o `depends_on` precisa esperar. |
-| `env`             | `record<string,string>` | —           | **Único canal de secret que funciona.** Ver abaixo.            |
-| `ports`           | `string[]`              | —           | `"80"` → `80/tcp`; `"443/tcp"` mantido.                        |
-| `volumes`         | `string[]`              | —           | Docker bind strings (`HostConfig.Binds`). **Forma recomendada p/ persistência Hetzner: `"<nome-de-volume>:<container_path>"`** — `<nome>` é um `volumes[]` declarado; no apply resolve para `/mnt/HC_Volume_<hcloud_id>:<container_path>` (o automount real). Host-path absoluto (`"/srv/x:/data"`) e nome puro (`"data"`) passam AS-IS (back-compat). 1º ciclo (volume ainda não observado) → AS-IS, converge no ciclo seguinte (não atômico). Ver `2026-06-01-volume-hetzner-bind-automount.md`. |
-| `server_selector` | `record<string,unknown>`| —           | **Label, não scheduling.** Ver abaixo.                         |
+| Field             | Type                    | Required | Notes                                                          |
+|-------------------|-------------------------|:--------:|----------------------------------------------------------------|
+| `name`            | `string` (min 1)        | ✅       | Identity.                                                      |
+| `image`           | `string` (min 1)        | ✅       | E.g. `postgres:16-alpine`.                                     |
+| `replicas`        | `number` (int > 0)      | ✅       | Containers per service.                                        |
+| `command`         | `string[]`              | —        | argv → Engine `Cmd`. E.g. `["redis-server", "--appendonly", "yes"]`. Omitted ⇒ the image's `CMD` is used. |
+| `restart`         | `no\|on-failure\|always\|unless-stopped` | — | → `HostConfig.RestartPolicy`. Omitted ⇒ not set (Engine default). |
+| `depends_on`      | `string[]` \| `{ name, wait_healthy_timeout }[]` | — | Orders services among themselves (dependency before dependent). Cycle / unknown ref → `precondition`. Before creating the dependent, `apply()` waits for the deps' `State.Health.Status` to become `healthy` (`wait_healthy_timeout` defaults to 120s). No HEALTHCHECK on the dep → degraded-skip (`service.wait_skipped`); timeout → fail-safe abort (`service.dep_health_timeout`, nothing created/deleted, reconverges). |
+| `healthcheck`     | `{ test: string[], interval?, timeout?, retries?, start_period? }` | — | Compose-style → `ContainerCreate.Healthcheck` (durations `"<N>s"`/`"<N>m"` → ns). Overrides the image's HEALTHCHECK. Useful for upstream images without a HEALTHCHECK (e.g. `postgres:16-alpine`) that `depends_on` needs to wait on. |
+| `env`             | `record<string,string>` | —        | **The only secret channel that works.** See below.             |
+| `ports`           | `string[]`              | —        | `"80"` → `80/tcp`; `"443/tcp"` kept as is.                     |
+| `volumes`         | `string[]`              | —        | Docker bind strings (`HostConfig.Binds`). **Recommended form for Hetzner persistence: `"<volume-name>:<container_path>"`** — `<volume-name>` is a declared `volumes[]` entry; on apply it resolves to `/mnt/HC_Volume_<hcloud_id>:<container_path>` (the real automount). An absolute host path (`"/srv/x:/data"`) and a bare name (`"data"`) pass AS-IS (back-compat). First cycle (volume not observed yet) → AS-IS, converges on the next cycle (not atomic). See `2026-06-01-volume-hetzner-bind-automount.md`. |
+| `server_selector` | `record<string,unknown>`| —        | **A label, not scheduling.** See below.                        |
 
-### Secrets — o único padrão que funciona
+### Secrets — the only pattern that works
 
 ```yaml
 services:
@@ -137,20 +138,20 @@ services:
     replicas: 1
     env:
       LOG_LEVEL: info                              # literal
-      DATABASE_URL: "secret:harness-database-url"  # resolvido no apply
+      DATABASE_URL: "secret:harness-database-url"  # resolved at apply
       OPENAI_API_KEY: "secret:openai-api-key"
 ```
 
-- Regex de detecção: `/^secret:(.+)$/` (`docker.ts:150`). `secret:` seguido de
-  qualquer string não-vazia.
-- **Um ref → uma string.** Não existe expansão "1 ref → N env vars" (não é o
-  `envFrom: secretRef` do Kubernetes). Cada env var precisa do seu próprio
-  mapping `CHAVE: "secret:<ref>"`.
-- O valor resolvido só existe dentro do `apply()` gated pelo `ApplyContext`.
-  O `plan` / `dry_run` / labels guardam apenas o ref `secret:<nome>`, nunca o
-  valor (invariante de secrets-resolution).
+- Detection regex: `/^secret:(.+)$/` (`docker.ts:150`). `secret:` followed by
+  any non-empty string.
+- **One ref → one string.** There is no "1 ref → N env vars" expansion (this is
+  not Kubernetes' `envFrom: secretRef`). Each env var needs its own
+  `KEY: "secret:<ref>"` mapping.
+- The resolved value only exists inside `apply()`, gated by the `ApplyContext`.
+  The `plan` / `dry_run` / labels keep only the `secret:<name>` ref, never the
+  value (secrets-resolution invariant).
 
-Popular o sops file (host shell, não o daemon):
+Populating the sops file (host shell, not the daemon):
 
 ```bash
 SOPS_AGE_KEY_FILE=~/.config/bevox/age.key \
@@ -158,64 +159,65 @@ SOPS_AGE_KEY_FILE=~/.config/bevox/age.key \
   ~/.config/bevox/secrets.enc.yaml
 ```
 
-### `server_selector` — o que ele realmente é
+### `server_selector` — what it really is
 
-`z.record(z.unknown())` → vira labels `bevox.selector.<k>=<v>` no container
-(`docker.ts:312-314`). **NÃO é primitiva de scheduling / affinity.** O daemon é
-single-host por design (um `SSH_HOST` no `.env` → todo container vai pra esse
-host). `server_selector` é metadata pra inspeção/observabilidade. Pinning forte
-é implícito (1 daemon = 1 host). Multi-host exigiria Bloco B (não shipado).
+`z.record(z.unknown())` → becomes `bevox.selector.<k>=<v>` labels on the
+container (`docker.ts:312-314`). **It is NOT a scheduling / affinity
+primitive.** The daemon is single-host by design (one `SSH_HOST` in `.env` →
+every container goes to that host). `server_selector` is metadata for
+inspection/observability. Hard pinning is implicit (1 daemon = 1 host).
+Multi-host would require Block B (not shipped).
 
 ---
 
 ## `dns[]`
 
-| Campo   | Tipo                | Obrigatório | Notas                          |
-|---------|---------------------|:-----------:|--------------------------------|
-| `zone`  | `string` (min 1)    | ✅          |                                |
-| `name`  | `string` (min 1)    | ✅          |                                |
-| `type`  | `string` (min 1)    | ✅          | `A`, `AAAA`, `CNAME`, … (sem enum). |
-| `value` | `string` (min 1)    | ✅          |                                |
-| `ttl`   | `number` (int > 0)  | —           |                                |
+| Field   | Type                | Required | Notes                          |
+|---------|---------------------|:--------:|--------------------------------|
+| `zone`  | `string` (min 1)    | ✅       |                                |
+| `name`  | `string` (min 1)    | ✅       |                                |
+| `type`  | `string` (min 1)    | ✅       | `A`, `AAAA`, `CNAME`, … (no enum). |
+| `value` | `string` (min 1)    | ✅       |                                |
+| `ttl`   | `number` (int > 0)  | —        |                                |
 
 ---
 
 ## `backups[]`
 
-| Campo       | Tipo             | Obrigatório | Notas                                  |
-|-------------|------------------|:-----------:|----------------------------------------|
-| `target`    | `string` (min 1) | ✅          | Recurso protegido (chave de identidade).|
-| `schedule`  | `string` (min 1) | ✅          | Cron.                                  |
-| `retention` | `string` (min 1) | ✅          |                                        |
-| `repo`      | `string`         | —           | Opcional no declare-time.              |
+| Field       | Type             | Required | Notes                                  |
+|-------------|------------------|:--------:|----------------------------------------|
+| `target`    | `string` (min 1) | ✅       | Protected resource (identity key).     |
+| `schedule`  | `string` (min 1) | ✅       | Cron.                                  |
+| `retention` | `string` (min 1) | ✅       |                                        |
+| `repo`      | `string`         | —        | Optional at declare time.              |
 
 ---
 
-## Gaps conhecidos (estado em 2026-05-28)
+## Known gaps (as of 2026-05-28)
 
-Spec de correção: [`docs/specs/2026-05-28-manifest-schema-gaps.md`](specs/2026-05-28-manifest-schema-gaps.md) (Aceita).
+Fix spec: [`docs/specs/2026-05-28-manifest-schema-gaps.md`](specs/2026-05-28-manifest-schema-gaps.md) (Accepted).
 
-| # | Gap | Status | Detalhe |
-|---|-----|:------:|---------|
-| 1 | **`command` ausente** | ✅ **resolvido (Phase 1)** | `services[].command: string[]` → Engine `Cmd`. Suporta `redis --appendonly yes`, `postgres -c ...` sem imagem custom. |
-| 2 | **`depends_on` + healthcheck-wait** | ✅ **resolvido** | Ordenação DAG intra-`service`: ✅ Phase 1 (ciclo/ref inexistente → `precondition`). Wait-for-healthy (espera `State.Health.Status`, timeout 120s, degraded-skip sem HEALTHCHECK, abort fail-safe no timeout): ✅ Phase 2.0. `services[].healthcheck` declarativo: ✅ Phase 2.1. |
-| 3 | **`env_from` morto** | ✅ **resolvido (Phase 1)** | Campo **removido** do schema/fixture/docs. Pattern correto: `env: { CHAVE: "secret:<ref>" }` por chave. Remoção graciosa (item schema non-strict → manifests legados strippam sem erro). |
-| 4 | **`restart` policy ausente** | ✅ **resolvido (Phase 1)** | `services[].restart` (enum) → `HostConfig.RestartPolicy`. |
-| 5 | **Init / one-shot containers ausentes** | ⚪ fora de escopo | Migrations via tool `run_migrations` (shipado, PR #27). Outros one-shots: YAGNI. |
-| 6 | **`size` / `fs` sem validação no schema** | ⚪ doc-only | `size` aceita formatos que o provider depois rejeita; `fs` aceita qualquer string que o Hetzner depois rejeita. Esta cheatsheet documenta os formatos válidos. |
+| # | Gap | Status | Detail |
+|---|-----|:------:|--------|
+| 1 | **`command` missing** | ✅ **resolved (Phase 1)** | `services[].command: string[]` → Engine `Cmd`. Supports `redis --appendonly yes`, `postgres -c ...` without a custom image. |
+| 2 | **`depends_on` + healthcheck-wait** | ✅ **resolved** | Intra-`service` DAG ordering: ✅ Phase 1 (cycle/unknown ref → `precondition`). Wait-for-healthy (waits on `State.Health.Status`, 120s timeout, degraded-skip without HEALTHCHECK, fail-safe abort on timeout): ✅ Phase 2.0. Declarative `services[].healthcheck`: ✅ Phase 2.1. |
+| 3 | **`env_from` dead** | ✅ **resolved (Phase 1)** | Field **removed** from the schema/fixture/docs. Correct pattern: `env: { KEY: "secret:<ref>" }` per key. Graceful removal (non-strict item schema → legacy manifests strip it without an error). |
+| 4 | **`restart` policy missing** | ✅ **resolved (Phase 1)** | `services[].restart` (enum) → `HostConfig.RestartPolicy`. |
+| 5 | **Init / one-shot containers missing** | ⚪ out of scope | Migrations via the `run_migrations` tool (shipped, PR #27). Other one-shots: YAGNI. |
+| 6 | **`size` / `fs` not validated in the schema** | ⚪ doc-only | `size` accepts formats the provider later rejects; `fs` accepts any string that Hetzner later rejects. This cheatsheet documents the valid formats. |
 
-### A armadilha do silent-strip
+### The silent-strip trap
 
-O comentário em `desired-state.ts:27-31` documenta a escolha: item schemas são
-non-strict **para forward-compat** (manifesto escrito pra um parser mais novo
-parseia num parser mais velho). O efeito colateral é que **todo typo ainda some
-sem aviso**. Com a Phase 1, `command`/`restart`/`depends_on` agora são campos
-reais — não evaporam mais; só typos genuínos (`commnd:`) e campos não-suportados
-continuam sendo strippados em silêncio.
+The comment in `desired-state.ts:27-31` documents the choice: item schemas are
+non-strict **for forward-compat** (a manifest written for a newer parser parses
+on an older parser). The side effect is that **every typo still disappears
+without a warning**. With Phase 1, `command`/`restart`/`depends_on` are now
+real fields — they no longer vanish; only genuine typos (`commnd:`) and
+unsupported fields are still stripped silently.
 
 ---
 
-## Manifesto de exemplo (válido hoje)
+## Example manifest (valid today)
 
 ```yaml
 networks:
@@ -231,11 +233,11 @@ servers:
 
 volumes:
   - name: pg-data
-    size: "40G"          # "40G" é o formato seguro
+    size: "40G"          # "40G" is the safe format
     fs: ext4
     server: harness-prod-1
-    # mount_path é advisory/doc-only (não enviado). Com automount o volume é
-    # montado em /mnt/HC_Volume_<id>; o bind do service abaixo resolve esse path.
+    # mount_path is advisory/doc-only (not sent). With automount the volume is
+    # mounted at /mnt/HC_Volume_<id>; the service bind below resolves that path.
   - name: redis-data
     size: "5G"
     fs: ext4
@@ -252,12 +254,12 @@ services:
       POSTGRES_PASSWORD: "secret:harness-pg-password"
       POSTGRES_DB: bevox_harness
     ports: ["5432"]
-    # "<nome-de-volume>:<container_path>" → resolve para /mnt/HC_Volume_<id>:...
+    # "<volume-name>:<container_path>" → resolves to /mnt/HC_Volume_<id>:...
     volumes: ["pg-data:/var/lib/postgresql/data"]
   - name: redis
     image: redis:7-alpine
     replicas: 1
-    command: ["redis-server", "--appendonly", "yes"]      # AOF sem imagem custom
+    command: ["redis-server", "--appendonly", "yes"]      # AOF without a custom image
     restart: always
     ports: ["6379"]
     volumes: ["redis-data:/data"]
@@ -265,7 +267,7 @@ services:
     image: ghcr.io/bevox/bevox-agent-harness:latest
     replicas: 1
     restart: on-failure
-    depends_on: ["postgres", "redis"]                     # ordena depois das deps (gap #2)
+    depends_on: ["postgres", "redis"]                     # ordered after its deps (gap #2)
     env:
       LOG_LEVEL: info
       DATABASE_URL: "secret:harness-database-url"
@@ -280,14 +282,14 @@ backups:
 
 ---
 
-## Como validar antes do apply
+## How to validate before applying
 
-- O parser roda no `apply_manifest` / `diff` / `promote_manifest`. Um manifesto
-  inválido falha com `ReconcileError("precondition")` citando `path: mensagem`
-  e (em erro de YAML) `linha, coluna`.
-- Para checar sem aplicar: `diff { source: "observed" }` parseia o manifesto e
-  reporta o plano sem mutar nada.
-- **Lembre-se do silent-strip:** campos suportados (`command`, `restart`,
-  `depends_on`, etc.) são aplicados; mas um **typo** (`commnd:`) ou campo
-  não-suportado dentro de um item ainda some sem aviso. Confira esta cheatsheet
-  para saber o que é realmente suportado.
+- The parser runs in `apply_manifest` / `diff` / `promote_manifest`. An invalid
+  manifest fails with `ReconcileError("precondition")` citing `path: message`
+  and (for YAML errors) `line, column`.
+- To check without applying: `diff { source: "observed" }` parses the manifest
+  and reports the plan without mutating anything.
+- **Remember the silent-strip:** supported fields (`command`, `restart`,
+  `depends_on`, etc.) are applied; but a **typo** (`commnd:`) or an unsupported
+  field inside an item still disappears without a warning. Check this
+  cheatsheet to see what is actually supported.
