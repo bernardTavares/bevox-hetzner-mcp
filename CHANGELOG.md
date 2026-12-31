@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed — a server renamed by hand no longer becomes a second server (#6)
+
+**Spec:** `docs/specs/2026-12-30-renamed-server.md`.
+
+- A declared server whose `hcloud_id` is observed under another name is reported
+  as one `renamed (from, to)` drift item and is not created again.
+- A server create now waits for approval when the same plan also contains an
+  undeclared server, also under the default policy and in the periodic cycles.
+- `apply_manifest` now sees the existing servers and volumes. It used to plan
+  them as creates and to clear the observed servers.
+
 ### Added — v2 Bloco E: Kubernetes/k3s provider (kubectl-over-SSH)
 
 **Spec:** `docs/specs/2026-06-12-bloco-e-kubernetes-k3s-provider.md` (Aceita

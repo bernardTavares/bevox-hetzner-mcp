@@ -33,6 +33,8 @@
  *   desired present & structurally equal  → noop
  *   desired present & changed             → update
  *   observed present & absent from desired→ drift   (fail-safe; never remove)
+ *   declared server observed under another name (same hcloud_id) → ONE drift
+ *     item for the declared entity, no create (2026-12-30-renamed-server.md)
  *
  * Exported API (ONLY these):
  *   plan(desired, observed)    → PlanItem[]
@@ -61,7 +63,7 @@ import type { State, PlanItem, PlanOp } from "../domain/entities.js";
 import { ReconcileError } from "../domain/errors.js";
 import { entityKey } from "../store/state-store-helper.js";
 import { normalizeDependsOn } from "../providers/docker-depends-on.js";
-import { detectDrift } from "./drift.js";
+import { detectDrift, type DriftItem } from "./drift.js";
 import type { WorkingStore } from "../agent/v2/working-store.js";
 
 // ---------------------------------------------------------------------------
@@ -238,8 +240,14 @@ export function plan(desired: DesiredState, observed: State): PlanItem[] {
   // --- 4. Diff each desired node against observed. ---
   const observedIndex = indexObserved(observed);
   const items: PlanItem[] = [];
+  const drift = detectDrift(desired, observed);
+  // A renamed server exists: it gets its one drift item below, never a create.
+  const renamed = new Set(
+    drift.filter((d) => d.kind === "renamed").map((d) => d.key),
+  );
 
   for (const node of ordered) {
+    if (renamed.has(node.entity)) continue;
     const prior = observedIndex.get(node.entity);
     let op: PlanOp;
     let change: string;
@@ -270,14 +278,23 @@ export function plan(desired: DesiredState, observed: State): PlanItem[] {
   // is byte-identical to the previous in-lined orphan loop (additive,
   // behaviour-preserving — prior 2.5 plan/reconcile/idempotency tests stay
   // green).
-  const orphans: PlanItem[] = detectDrift(desired, observed).map((d) => ({
+  const orphans: PlanItem[] = drift.map((d) => ({
     op: "drift",
     entity: d.key,
-    change: `${d.key} present in observed but absent from desired`,
+    change:
+      d.kind === "renamed"
+        ? renamedChange(d)
+        : `${d.key} present in observed but absent from desired`,
     impact: "reported as drift for operator review; not modified",
   }));
 
   return [...items, ...orphans];
+}
+
+/** `<entity> renamed (from <declared>, to <observed>)`. */
+function renamedChange(d: DriftItem): string {
+  const from = d.key.slice(d.key.indexOf(":") + 1);
+  return `${d.key} renamed (from ${from}, to ${(d.observed as { name: string }).name})`;
 }
 
 // ---------------------------------------------------------------------------

@@ -74,6 +74,7 @@ import {
 import { appendEvent } from "../store/state-events.js";
 import { createApplyContext } from "../store/secrets.js";
 import {
+  carryServerNames,
   detectDrift,
   detectObservedShrinkage,
   driftEventSpecs,
@@ -291,6 +292,71 @@ export interface ReconcileResult {
 // reconcile — Observe → Plan → Gate → Apply → Record (on-demand trigger)
 // ---------------------------------------------------------------------------
 
+const EMPTY_STATE: State = {
+  servers: [],
+  networks: [],
+  volumes: [],
+  services: [],
+  dns: [],
+  backups: [],
+};
+
+/** The prior observed snapshot; an unreadable one degrades to empty. */
+async function readPriorState(pool: pg.Pool, scope: string): Promise<State> {
+  try {
+    return await getObservedState(pool, scope);
+  } catch {
+    return EMPTY_STATE;
+  }
+}
+
+/**
+ * Scopes whose Observe step never lists servers, although loadDesired merges
+ * the declared servers in as upstream references. "Absent" there only means
+ * "not looked at" (spec 2026-12-30-renamed-server.md).
+ */
+const SCOPES_BLIND_TO_SERVERS: ReadonlySet<string> = new Set([
+  "network",
+  "volume",
+  "service",
+  "dns",
+  "backup",
+]);
+
+const isServerItem = (i: { readonly entity: string }): boolean =>
+  i.entity.startsWith("server:");
+
+/**
+ * Plan a cycle. In a scope blind to servers, a server create is only planned
+ * after actually listing the servers, so a renamed or undeclared one is seen by
+ * the planner and the gate. If they cannot be listed, no server is created.
+ */
+async function planCycle(
+  deps: Pick<ReconcileDeps, "pool" | "provider" | "observedAdapter">,
+  scope: string,
+  desired: DesiredState,
+  observed: State,
+): Promise<PlanItem[]> {
+  const items = plan(desired, observed);
+  if (
+    !SCOPES_BLIND_TO_SERVERS.has(scope) ||
+    !items.some((i) => i.op === "create" && isServerItem(i))
+  ) {
+    return items;
+  }
+  let live: State;
+  try {
+    live = deps.observedAdapter(await deps.provider.observe("server"));
+  } catch {
+    return items.filter((i) => !(i.op === "create" && isServerItem(i)));
+  }
+  const { servers } = carryServerNames(
+    await readPriorState(deps.pool, "server"),
+    live,
+  );
+  return plan(desired, { ...observed, servers });
+}
+
 /**
  * Build the on-demand reconcile trigger. `deps` is injected once; the returned
  * function runs ONE cycle per call for the given scope/actor.
@@ -372,21 +438,17 @@ export function reconcile(
         // emit no shrinkage drift events this cycle. Fail-safe by
         // construction: a degraded read can ONLY suppress an informational
         // event — it cannot produce a destructive op.
-        let previousObserved: State;
-        try {
-          previousObserved = await getObservedState(pool, scope);
-        } catch {
-          previousObserved = {
-            servers: [],
-            networks: [],
-            volumes: [],
-            services: [],
-            dns: [],
-            backups: [],
-          };
-        }
+        const previousObserved = await readPriorState(pool, scope);
+        // The "manifest" meta-scope persists servers under "server".
+        const previousServers =
+          scope === "manifest"
+            ? await readPriorState(pool, "server")
+            : previousObserved;
         const slice = await provider.observe(scope);
-        const observed: State = observedAdapter(slice);
+        const observed: State = carryServerNames(
+          previousServers,
+          observedAdapter(slice),
+        );
         // SPEC docs/specs/2026-05-26-apply-manifest-silo-fanout.md §4.2 (A3):
         // when reconcile runs for the synthetic meta-scope "manifest",
         // partition the State produced by the adapter into per-kind rows so
@@ -418,7 +480,7 @@ export function reconcile(
 
         // === 2. PLAN — diff desired manifest against observed. ===
         const desired = await loadDesired(scope);
-        const items = plan(desired, observed);
+        const items = await planCycle(deps, scope, desired, observed);
         checkDeadline();
 
         // === 3. GATE — injected strategy decides what proceeds. ===
@@ -440,7 +502,12 @@ export function reconcile(
         //  inert (byte-identical behaviour). Minting it per cycle rebinds the
         //  capability to THIS apply boundary, keeping resolution structurally
         //  unreachable from plan/dry_run (Task 3.3 invariant, end-to-end 3.5).
-        const report = await applyPlan(provider, decision.approved, {
+        // Server drift is reported by the scopes that own servers; repeating it
+        // from every other scope would only multiply the same event.
+        const approved = SCOPES_BLIND_TO_SERVERS.has(scope)
+          ? decision.approved.filter((i) => !(i.op === "drift" && isServerItem(i)))
+          : decision.approved;
+        const report = await applyPlan(provider, approved, {
           dependencies: dependencyEdges(desired),
           desiredPayloads: desiredPayloads(desired),
           applyContext: createApplyContext(),
@@ -818,8 +885,12 @@ export function runDriftSweep(
 
     const outcome = await withScopeLock(pool, scope, async () => {
       // === OBSERVE (read-only) — same as reconcile's Observe step. ===
+      const previousObserved = await readPriorState(pool, scope);
       const slice = await provider.observe(scope);
-      const observed: State = observedAdapter(slice);
+      const observed: State = carryServerNames(
+        previousObserved,
+        observedAdapter(slice),
+      );
       await putObservedState(pool, scope, observed);
 
       // === DETECTOR A — observed-side orphans (pure; never corrects). ===

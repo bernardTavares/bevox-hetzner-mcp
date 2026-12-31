@@ -166,15 +166,15 @@ export function compositeProvider(routes: CompositeRoutes): Provider {
         // `unsupported scope/kind "manifest"`, even though every backend
         // is reachable via its own per-kind observe.
         //
-        // The visited Set dedups providers that route under multiple
-        // kinds (HetznerCloud appears in routes.network + routes.server +
-        // routes.volume in production wiring).
+        // A provider is asked once PER KIND it routes: HetznerCloud owns
+        // network + server + volume in production wiring, and one observe()
+        // returns one kind only. Asking it just once left declared servers
+        // looking absent (spec 2026-12-30-renamed-server.md).
         //
         // Cite: docs/specs/2026-05-26-apply-manifest-meta-scope.md §2.
         // Dedup by entity key, FIRST-WINS (Q4 — snapshot stability): the
         // first backend to surface a key owns its payload.
         const seen = new Map<string, ObservedEntity>();
-        const visited = new Set<Provider>();
         const visit = async (
           kind: string,
           p: Provider | undefined,
@@ -182,8 +182,7 @@ export function compositeProvider(routes: CompositeRoutes): Provider {
           // Skip undefined providers (MANAGED_SERVICES=off ⇒ routes.service
           // undefined; routes.dns/backup may also be undefined). Same pattern
           // as the `if (routes.dns)` / `if (routes.backup)` guards below.
-          if (!p || visited.has(p)) return;
-          visited.add(p);
+          if (!p) return;
           try {
             const slice = await p.observe(kind);
             for (const e of slice.entities) if (!seen.has(e.key)) seen.set(e.key, e);
