@@ -47,6 +47,9 @@ export const ServerSchema = z.object({
   // Core-only optional internal fields (do not break console parse)
   network_id: z.number().optional(),
   hcloud_id: z.number().optional(),
+  // Names this hcloud_id was recorded under before (issue #6): observed-side
+  // bookkeeping that lets the planner tell a rename from a missing server.
+  previous_names: z.array(z.string()).optional(),
 });
 export type Server = z.infer<typeof ServerSchema>;
 

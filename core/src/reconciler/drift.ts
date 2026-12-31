@@ -42,6 +42,7 @@
  *
  * Exported API (ONLY these):
  *   detectDrift(desired, observed) → DriftItem[]
+ *   carryServerNames(previous, current) → State
  *   driftEventSpecs(observed, git) → DriftEventSpec[]   (Task 6.1)
  *   type DriftItem
  *   type DriftKind
@@ -83,7 +84,11 @@ import { entityKey } from "../store/state-store-helper.js";
  */
 export type DriftKind =
   | "present-only-in-observed"
-  | "disappeared-from-observed";
+  | "disappeared-from-observed"
+  // A DECLARED server whose recorded hcloud_id is observed under another,
+  // undeclared name (spec 2026-12-30-renamed-server.md). `key` is the declared
+  // entity; it replaces the orphan item of the new name (one machine, one item).
+  | "renamed";
 
 /**
  * One structural divergence: a resource observed in reality that the desired
@@ -122,6 +127,34 @@ const COLLECTIONS: ReadonlyArray<{
 ];
 
 /**
+ * Carry each server's earlier names over from the PRIOR observed snapshot,
+ * matching by `hcloud_id` (spec 2026-12-30-renamed-server.md). The snapshot is
+ * fully replaced every cycle, so without this the link between a declared name
+ * and its machine is lost one cycle after a rename. A name currently in use is
+ * dropped: it belongs to whichever server carries it now. PURE.
+ */
+export function carryServerNames(previous: State, current: State): State {
+  const priorById = new Map(
+    previous.servers.flatMap((s) =>
+      s.hcloud_id === undefined ? [] : [[s.hcloud_id, s] as const],
+    ),
+  );
+  const inUse = new Set(current.servers.map((s) => s.name));
+  return {
+    ...current,
+    servers: current.servers.map((s) => {
+      const prior =
+        s.hcloud_id === undefined ? undefined : priorById.get(s.hcloud_id);
+      if (prior === undefined) return s;
+      const names = [
+        ...new Set([...(prior.previous_names ?? []), prior.name]),
+      ].filter((n) => !inUse.has(n));
+      return names.length > 0 ? { ...s, previous_names: names } : s;
+    }),
+  };
+}
+
+/**
  * Compute the observed-side drift between the desired manifest and observed
  * State: every observed resource whose stable key is absent from desired.
  *
@@ -155,6 +188,22 @@ export function detectDrift(
     for (const o of (observed[field] ?? []) as Array<Record<string, unknown>>) {
       const key = entityKey(prefix, keyOf(o));
       if (!desiredKeys.has(key)) {
+        const declaredName =
+          field === "servers"
+            ? (o as State["servers"][number]).previous_names?.find((n) =>
+                desiredKeys.has(entityKey(prefix, n)),
+              )
+            : undefined;
+        if (declaredName !== undefined) {
+          items.push({
+            key: entityKey(prefix, declaredName),
+            entityKind: prefix,
+            kind: "renamed",
+            errorClass: "conflict",
+            observed: o,
+          });
+          continue;
+        }
         items.push({
           key,
           entityKind: prefix,

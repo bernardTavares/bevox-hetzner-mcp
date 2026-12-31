@@ -403,6 +403,24 @@ export function createToolCatalog(deps: ToolDeps): ToolCatalog {
     });
     const result = await run({ scope, actor });
 
+    // The requested entity exists under another name (renamed by hand): nothing
+    // was created, so neither `applied` nor an approval would be true.
+    if (
+      requested !== undefined &&
+      [...result.drift, ...result.withheld.filter((w) => w.op === "drift")].some(
+        (d) => d.entity === requested.entity,
+      )
+    ) {
+      return errorEnvelope(
+        new ReconcileError(
+          "conflict",
+          `${requested.entity} was renamed outside the control plane; nothing was created. ` +
+            `Rename it back, or declare its new name`,
+          { entity: requested.entity },
+        ),
+      );
+    }
+
     if (result.withheld.length > 0) {
       // The gate reported, per withheld item, its EXACT opened/reused approval
       // id (reconcile surfaces it on the additive `pendingApprovals` parallel

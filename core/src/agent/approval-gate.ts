@@ -122,9 +122,23 @@ export const defaultSensitiveOps: ReadonlySet<PlanOp> = new Set<PlanOp>([
   "restore",
 ]);
 
-/** The v1 injected sensitivity predicate (op-based; see defaultSensitiveOps). */
-export function defaultIsSensitive(item: PlanItem): boolean {
-  return defaultSensitiveOps.has(item.op);
+/**
+ * The v1 injected sensitivity predicate (op-based; see defaultSensitiveOps),
+ * plus one plan-aware rule: a server create is sensitive when the same `plan`
+ * also reports server drift. The "missing" server may be the undeclared one
+ * under another name, and the create would be a second, paid machine
+ * (spec 2026-12-30-renamed-server.md).
+ */
+export function defaultIsSensitive(
+  item: PlanItem,
+  plan: readonly PlanItem[] = [],
+): boolean {
+  if (defaultSensitiveOps.has(item.op)) return true;
+  return (
+    item.op === "create" &&
+    item.entity.startsWith("server:") &&
+    plan.some((p) => p.op === "drift" && p.entity.startsWith("server:"))
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -136,8 +150,11 @@ export interface ApprovalGateDeps {
   readonly clock: Clock;
   /** TTL in ms before a pending approval expires. Default 24h. */
   readonly ttlMs?: number;
-  /** Sensitivity predicate. Default: defaultIsSensitive (op-based). */
-  readonly isSensitive?: (item: PlanItem) => boolean;
+  /** Sensitivity predicate over an item and its whole plan. Default: defaultIsSensitive. */
+  readonly isSensitive?: (
+    item: PlanItem,
+    plan: readonly PlanItem[],
+  ) => boolean;
   /**
    * approval_id factory (default: "apr_" + random uuid). Injectable so tests
    * get deterministic ids. MUST yield the contract "apr_…" shape.
@@ -383,7 +400,7 @@ export function createApprovalGate(deps: ApprovalGateDeps): ApprovalGate {
     const pendingApprovals: PendingApproval[] = [];
 
     for (const item of items) {
-      if (!isSensitive(item)) {
+      if (!isSensitive(item, items)) {
         // Pure pass-through — identical to passThroughGate for safe ops.
         approved.push(item);
         continue;
